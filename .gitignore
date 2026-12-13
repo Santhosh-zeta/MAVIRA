@@ -16,4 +16,4 @@ frontend/CLAUDE.md
 storage/
 *.pptx
 sample_data/*_completed.xlsx
-config.bat
+.env
