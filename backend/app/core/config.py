@@ -18,9 +18,15 @@ class Settings(BaseSettings):
     database_url: str = "postgresql+psycopg://mavira:mavira@localhost:5432/mavira"
     redis_url: str = "redis://localhost:6379/0"
 
-    # inline = run assessments in a background thread of the API process
-    # rq     = enqueue to Redis and let the worker container execute
+    # inline     = run assessments in a background thread of the API process
+    # rq         = enqueue to Redis and let the worker container execute
+    # serverless = no background work; runs advance one vendor per request
+    #              (POST /api/runs/{id}/advance) plus a scheduled sweep. Use on Vercel.
     worker_mode: str = "inline"
+    # null = open a fresh connection per request (serverless + Supabase pooler)
+    db_pool: str = "default"               # default | null
+    auto_create_schema: bool = False       # create tables at startup (SQLite dev only)
+    stale_claim_minutes: int = 15          # a vendor claimed longer than this is retried
 
     # OSINT ----------------------------------------------------------------
     # DEMO = cached OSINT snapshot shipped with the repo (no network)
@@ -45,20 +51,41 @@ class Settings(BaseSettings):
     llm_api_base: str | None = None
     llm_temperature: float = 0.0
 
+    # Auth -----------------------------------------------------------------
+    # supabase = verify Supabase Auth access tokens (JWKS, or the legacy HS256 secret)
+    # dev      = trust an X-Dev-User header (local development and tests only;
+    #            refused when ENVIRONMENT=production)
+    auth_mode: str = "supabase"
+    supabase_url: str | None = None
+    supabase_jwt_secret: str | None = None  # only for projects still on the legacy shared secret
+    supabase_jwt_audience: str = "authenticated"
+
     # Security -------------------------------------------------------------
-    api_key: str | None = None             # optional shared key for the API
-    max_upload_mb: int = 10
+    api_key: str | None = None             # shared key the frontend proxy sends (X-API-Key)
+    cron_secret: str | None = None         # bearer secret for the scheduled sweep
+    max_upload_mb: int = 4                 # Vercel caps function request bodies at 4.5 MB
     cors_origins: str = "http://localhost:3000"
     upload_rate_per_minute: int = 20
 
     assessor_team: str = "Team MAVIRA"
     methodology_path: Path = APP_DIR / "config" / "methodology.yaml"
     demo_cache_path: Path = APP_DIR / "demo_data" / "osint_cache.json"
-    storage_dir: Path = Path("/tmp/mavira-storage")
+
+
+def normalise_database_url(url: str) -> str:
+    """Accept the postgres:// and postgresql:// URLs Supabase hands out."""
+    for prefix in ("postgres://", "postgresql://"):
+        if url.startswith(prefix):
+            return "postgresql+psycopg://" + url[len(prefix):]
+    return url
 
 
 @lru_cache
 def get_settings() -> Settings:
     s = Settings()
-    s.storage_dir.mkdir(parents=True, exist_ok=True)
+    s.database_url = normalise_database_url(s.database_url)
+    if s.auth_mode.lower() == "dev" and s.environment.lower() == "production":
+        raise RuntimeError("AUTH_MODE=dev is not allowed when ENVIRONMENT=production")
+    if s.supabase_url:
+        s.supabase_url = s.supabase_url.rstrip("/")
     return s

@@ -18,8 +18,10 @@ os.environ["DEMO_STEP_DELAY_MS"] = "0"
 os.environ["OSINT_MODE"] = "DEMO"
 os.environ["LLM_PROVIDER"] = "none"
 os.environ["WORKER_MODE"] = "inline"
-os.environ["STORAGE_DIR"] = f"{_tmp}/storage"
+os.environ["AUTH_MODE"] = "dev"
+os.environ["ENVIRONMENT"] = "test"
 os.environ.pop("API_KEY", None)
+os.environ.pop("CRON_SECRET", None)
 
 import pytest  # noqa: E402
 from sqlalchemy import text  # noqa: E402
@@ -58,6 +60,19 @@ def db():
         yield s
     finally:
         s.close()
+
+
+@pytest.fixture
+def workspace(db):
+    """A bare workspace for service-level tests (API tests create theirs through the API)."""
+    from app.models import Workspace
+    ws = Workspace(name="Test workspace", created_by="test")
+    db.add(ws)
+    db.commit()
+    return ws
+
+
+ADMIN_USER = "Avery Admin <admin@example.com>"
 
 
 @pytest.fixture(scope="session")

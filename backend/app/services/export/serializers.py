@@ -123,6 +123,7 @@ def latest_assessments(db: Session, import_id: str | None = None) -> list[Assess
     return out
 
 
-def current_import_id(db: Session) -> str | None:
+def current_import_id(db: Session, workspace_id: str) -> str | None:
     from app.models import WorkbookImport
-    return db.scalar(select(WorkbookImport.id).order_by(WorkbookImport.uploaded_at.desc()))
+    return db.scalar(select(WorkbookImport.id).where(WorkbookImport.workspace_id == workspace_id)
+                     .order_by(WorkbookImport.uploaded_at.desc()))

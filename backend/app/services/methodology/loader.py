@@ -3,6 +3,8 @@ from __future__ import annotations
 
 import hashlib
 from dataclasses import dataclass
+from functools import lru_cache
+from pathlib import Path
 from typing import Any
 
 import yaml
@@ -75,8 +77,14 @@ def _hash(text: str) -> str:
     return hashlib.sha256(text.encode("utf-8")).hexdigest()
 
 
+@lru_cache(maxsize=4)
+def _read_file(path: str, mtime: float) -> str:
+    return Path(path).read_text(encoding="utf-8")
+
+
 def load_from_file() -> tuple[str, dict[str, Any]]:
-    text = get_settings().methodology_path.read_text(encoding="utf-8")
+    path = get_settings().methodology_path
+    text = _read_file(str(path), path.stat().st_mtime)
     return text, parse_yaml(text)
 
 
@@ -86,44 +94,52 @@ def file_methodology() -> Methodology:
     return Methodology(id=None, version=str(cfg["version"]), content_hash=_hash(text), config=cfg)
 
 
-def register(db: Session, text: str, created_by: str = "system", note: str | None = None,
+def register(db: Session, workspace_id: str, text: str, created_by: str = "system", note: str | None = None,
              activate: bool = True) -> MethodologyVersion:
+    """Register a methodology version for one workspace (idempotent per content hash)."""
     cfg = parse_yaml(text)
     h = _hash(text)
-    existing = db.scalar(select(MethodologyVersion).where(MethodologyVersion.content_hash == h))
-    row = existing or MethodologyVersion(version=str(cfg["version"]), content_hash=h, config=cfg,
-                                         yaml_text=text, created_by=created_by, note=note)
+    existing = db.scalar(select(MethodologyVersion).where(MethodologyVersion.workspace_id == workspace_id,
+                                                          MethodologyVersion.content_hash == h))
+    row = existing or MethodologyVersion(workspace_id=workspace_id, version=str(cfg["version"]), content_hash=h,
+                                         config=cfg, yaml_text=text, created_by=created_by, note=note)
     if not existing:
         db.add(row)
     if activate:
-        for other in db.scalars(select(MethodologyVersion).where(MethodologyVersion.is_active.is_(True))):
+        for other in db.scalars(select(MethodologyVersion).where(MethodologyVersion.workspace_id == workspace_id,
+                                                                 MethodologyVersion.is_active.is_(True))):
             other.is_active = False
         row.is_active = True
     db.flush()
     return row
 
 
-def sync_file_version(db: Session) -> MethodologyVersion:
-    """Register methodology.yaml if its content is new. A changed file on disk
-    becomes the active version (recorded with a note); unchanged files leave an
-    analyst-activated version in place."""
+def sync_file_version(db: Session, workspace_id: str) -> MethodologyVersion:
+    """Register methodology.yaml for a workspace if its content is new. A changed
+    file becomes the workspace's active version (recorded with a note); an
+    unchanged file leaves an analyst-activated version in place."""
     text, _ = load_from_file()
     h = _hash(text)
-    if db.scalar(select(MethodologyVersion).where(MethodologyVersion.content_hash == h)):
-        return ensure_active(db)
-    return register(db, text, note="methodology.yaml changed on disk; registered at startup")
+    if db.scalar(select(MethodologyVersion.id).where(MethodologyVersion.workspace_id == workspace_id,
+                                                     MethodologyVersion.content_hash == h)):
+        return ensure_active(db, workspace_id)
+    has_any = db.scalar(select(MethodologyVersion.id).where(MethodologyVersion.workspace_id == workspace_id))
+    note = ("methodology.yaml changed in the deployment; registered automatically" if has_any
+            else "Initial methodology loaded from methodology.yaml")
+    return register(db, workspace_id, text, note=note)
 
 
-def ensure_active(db: Session) -> MethodologyVersion:
-    active = db.scalar(select(MethodologyVersion).where(MethodologyVersion.is_active.is_(True)))
+def ensure_active(db: Session, workspace_id: str) -> MethodologyVersion:
+    active = db.scalar(select(MethodologyVersion).where(MethodologyVersion.workspace_id == workspace_id,
+                                                        MethodologyVersion.is_active.is_(True)))
     if active:
         return active
     text, _ = load_from_file()
-    return register(db, text, note="Initial methodology loaded from methodology.yaml")
+    return register(db, workspace_id, text, note="Initial methodology loaded from methodology.yaml")
 
 
-def active_methodology(db: Session) -> Methodology:
-    row = ensure_active(db)
+def active_methodology(db: Session, workspace_id: str) -> Methodology:
+    row = sync_file_version(db, workspace_id)
     return Methodology(id=row.id, version=row.version, content_hash=row.content_hash, config=row.config)
 
 

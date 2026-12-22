@@ -71,7 +71,8 @@ def submit(db: Session, a: Assessment, *, decision: str, analyst: str, reason: s
     db.add(review)
     a.review_status = {"APPROVE": "APPROVED", "OVERRIDE": "OVERRIDDEN",
                        "REQUEST_REASSESSMENT": "REASSESSMENT_REQUESTED"}[decision]
-    audit.record(db, f"REVIEW_{decision}", actor=analyst, run_id=a.run_id, assessment_id=a.id,
+    audit.record(db, f"REVIEW_{decision}", actor=analyst, workspace_id=a.run.workspace_id, run_id=a.run_id,
+                 assessment_id=a.id,
                  overrides=clean, reason=reason)
     db.flush()
     a.reviews.append(review) if review not in a.reviews else None

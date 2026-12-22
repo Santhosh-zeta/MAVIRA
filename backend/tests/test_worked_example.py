@@ -33,15 +33,15 @@ FIXTURE = [
 ]
 
 
-def test_worked_example_calibration(db):
-    mv = ensure_active(db)
-    imp = WorkbookImport(filename="fixture.xlsx", file_sha256="0" * 64, stored_path="/dev/null", sheet_name="x",
+def test_worked_example_calibration(db, workspace):
+    mv = ensure_active(db, workspace.id)
+    imp = WorkbookImport(workspace_id=workspace.id, filename="fixture.xlsx", file_sha256="0" * 64, sheet_name="x",
                          header_row=3, column_map={}, validation={}, vendor_count=1)
     db.add(imp)
     db.flush()
     v = Vendor(import_id=imp.id, row_number=4, raw={}, **LARKSPUR)
     db.add(v)
-    run = AssessmentRun(import_id=imp.id, osint_mode="DEMO", search_provider="fixture", analyzer="rule-based",
+    run = AssessmentRun(workspace_id=workspace.id, import_id=imp.id, osint_mode="DEMO", search_provider="fixture", analyzer="rule-based",
                         methodology_version_id=mv.id, methodology_version=mv.version, errors=[])
     db.add(run)
     db.flush()

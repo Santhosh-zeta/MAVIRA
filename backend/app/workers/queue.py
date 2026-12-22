@@ -1,5 +1,5 @@
-"""Dispatch assessment runs: Redis/RQ worker in Docker, or an in-process thread
-for single-process development."""
+"""Dispatch assessment runs: Redis/RQ worker in Docker, an in-process thread for
+single-process development, or step-by-step advancement on serverless."""
 from __future__ import annotations
 
 import threading
@@ -13,7 +13,13 @@ JOB = "app.services.pipeline.orchestrator.run_assessment"
 
 def dispatch(run_id: str) -> str:
     s = get_settings()
-    if s.worker_mode.lower() == "rq":
+    mode = s.worker_mode.lower()
+    if mode == "serverless":
+        # Nothing runs in the background on serverless platforms. The run stays
+        # QUEUED and moves forward through POST /api/runs/{id}/advance (called by
+        # the run page) and the scheduled sweep.
+        return "serverless"
+    if mode == "rq":
         try:
             from redis import Redis
             from rq import Queue

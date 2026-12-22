@@ -6,7 +6,7 @@ import uuid
 from datetime import date, datetime, timezone
 
 from sqlalchemy import (
-    JSON, Boolean, Date, DateTime, Float, ForeignKey, Index, Integer, String, Text,
+    JSON, Boolean, Date, DateTime, Float, ForeignKey, Index, Integer, LargeBinary, String, Text,
     UniqueConstraint,
 )
 from sqlalchemy.orm import Mapped, mapped_column, relationship
@@ -22,11 +22,52 @@ def _now() -> datetime:
     return datetime.now(timezone.utc)
 
 
+ROLES = ("VIEWER", "ANALYST", "REVIEWER", "METHODOLOGY_ADMIN")
+
+
+class Workspace(Base):
+    """A tenant. Every import, run, methodology version and audit event belongs to one."""
+    __tablename__ = "workspaces"
+    id: Mapped[str] = mapped_column(String(32), primary_key=True, default=_id)
+    name: Mapped[str] = mapped_column(String(120))
+    created_by: Mapped[str] = mapped_column(String(64))
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=_now)
+
+
+class WorkspaceMember(Base):
+    __tablename__ = "workspace_members"
+    __table_args__ = (UniqueConstraint("workspace_id", "user_id", name="uq_member_workspace_user"),)
+    id: Mapped[str] = mapped_column(String(32), primary_key=True, default=_id)
+    workspace_id: Mapped[str] = mapped_column(ForeignKey("workspaces.id", ondelete="CASCADE"), index=True)
+    user_id: Mapped[str] = mapped_column(String(64), index=True)       # Supabase auth.users id (JWT sub)
+    email: Mapped[str] = mapped_column(String(320))
+    display_name: Mapped[str] = mapped_column(String(120))
+    role: Mapped[str] = mapped_column(String(32))
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=_now)
+
+
+class WorkspaceInvite(Base):
+    """A single-use invite link. Only the person signed in with the invited email can accept it."""
+    __tablename__ = "workspace_invites"
+    id: Mapped[str] = mapped_column(String(32), primary_key=True, default=_id)
+    workspace_id: Mapped[str] = mapped_column(ForeignKey("workspaces.id", ondelete="CASCADE"), index=True)
+    email: Mapped[str] = mapped_column(String(320), index=True)
+    role: Mapped[str] = mapped_column(String(32))
+    token_hash: Mapped[str] = mapped_column(String(64), unique=True, index=True)
+    invited_by: Mapped[str] = mapped_column(String(120))
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=_now)
+    expires_at: Mapped[datetime] = mapped_column(DateTime(timezone=True))
+    accepted_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    accepted_by: Mapped[str | None] = mapped_column(String(64))
+
+
 class MethodologyVersion(Base):
     __tablename__ = "methodology_versions"
+    __table_args__ = (UniqueConstraint("workspace_id", "content_hash", name="uq_methodology_workspace_hash"),)
     id: Mapped[str] = mapped_column(String(32), primary_key=True, default=_id)
+    workspace_id: Mapped[str] = mapped_column(ForeignKey("workspaces.id", ondelete="CASCADE"), index=True)
     version: Mapped[str] = mapped_column(String(32))
-    content_hash: Mapped[str] = mapped_column(String(64), unique=True, index=True)
+    content_hash: Mapped[str] = mapped_column(String(64), index=True)
     config: Mapped[dict] = mapped_column(JSON)
     yaml_text: Mapped[str] = mapped_column(Text)
     is_active: Mapped[bool] = mapped_column(Boolean, default=False, index=True)
@@ -38,9 +79,14 @@ class MethodologyVersion(Base):
 class WorkbookImport(Base):
     __tablename__ = "workbook_imports"
     id: Mapped[str] = mapped_column(String(32), primary_key=True, default=_id)
+    workspace_id: Mapped[str] = mapped_column(ForeignKey("workspaces.id", ondelete="CASCADE"), index=True)
     filename: Mapped[str] = mapped_column(String(255))
     file_sha256: Mapped[str] = mapped_column(String(64), index=True)
-    stored_path: Mapped[str] = mapped_column(String(500))
+    # The original workbook is kept in the database so the export can write back
+    # into it with its styles intact (serverless functions have no durable disk).
+    file_bytes: Mapped[bytes | None] = mapped_column(LargeBinary, deferred=True)
+    stored_path: Mapped[str | None] = mapped_column(String(500))
+    uploaded_by: Mapped[str | None] = mapped_column(String(120))
     sheet_name: Mapped[str] = mapped_column(String(120))
     header_row: Mapped[int] = mapped_column(Integer)
     column_map: Mapped[dict] = mapped_column(JSON)
@@ -76,6 +122,7 @@ class Vendor(Base):
 class AssessmentRun(Base):
     __tablename__ = "assessment_runs"
     id: Mapped[str] = mapped_column(String(32), primary_key=True, default=_id)
+    workspace_id: Mapped[str] = mapped_column(ForeignKey("workspaces.id", ondelete="CASCADE"), index=True)
     import_id: Mapped[str] = mapped_column(ForeignKey("workbook_imports.id", ondelete="CASCADE"), index=True)
     parent_run_id: Mapped[str | None] = mapped_column(String(32))
     status: Mapped[str] = mapped_column(String(24), default="QUEUED", index=True)
@@ -134,6 +181,7 @@ class Assessment(Base):
     human_review_required: Mapped[bool] = mapped_column(Boolean, default=False)
     review_status: Mapped[str] = mapped_column(String(32), default="PENDING_REVIEW")
     errors: Mapped[list] = mapped_column(JSON, default=list)
+    attempts: Mapped[int] = mapped_column(Integer, default=0)
     started_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
     completed_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
 
@@ -298,6 +346,7 @@ class AnalystReview(Base):
 class AuditEvent(Base):
     __tablename__ = "audit_events"
     id: Mapped[str] = mapped_column(String(32), primary_key=True, default=_id)
+    workspace_id: Mapped[str | None] = mapped_column(String(32), index=True)
     run_id: Mapped[str | None] = mapped_column(String(32), index=True)
     assessment_id: Mapped[str | None] = mapped_column(String(32), index=True)
     actor: Mapped[str] = mapped_column(String(120))

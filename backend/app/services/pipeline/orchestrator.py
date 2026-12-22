@@ -14,7 +14,7 @@ import time
 import traceback
 from datetime import date, datetime, timedelta, timezone
 
-from sqlalchemy import func, select
+from sqlalchemy import func, select, update
 from sqlalchemy.orm import Session
 
 from app.core.config import get_settings
@@ -434,8 +434,188 @@ def _parse_date(v: str | None) -> date | None:
         return None
 
 
+TERMINAL_RUN = {"COMPLETED", "PARTIAL", "FAILED"}
+ACTIVE_ASSESSMENT = {"QUEUED", "CLAIMED", "RUNNING"}
+
+
+class _RunContext:
+    """Everything a run needs that is costly to build: methodology, search provider, fetcher, LLM."""
+
+    def __init__(self, db: Session, run: AssessmentRun, provider: SearchProvider | None = None):
+        self.m = methodology_by_id(db, run.methodology_version_id)
+        self.provider = provider or get_provider()
+        self.fetcher = Fetcher() if run.osint_mode == "LIVE" else None
+        try:
+            self.llm: LLMAnalyzer | None = LLMAnalyzer()
+        except LLMUnavailable:
+            self.llm = None
+
+
+def _mark_started(db: Session, run: AssessmentRun) -> None:
+    """QUEUED -> RUNNING exactly once, even when several workers race."""
+    if run.status != "QUEUED":
+        return
+    now = datetime.now(timezone.utc)
+    won = db.execute(update(AssessmentRun).where(AssessmentRun.id == run.id, AssessmentRun.status == "QUEUED")
+                     .values(status="RUNNING", started_at=now)).rowcount
+    if won:
+        audit.record(db, "RUN_STARTED", workspace_id=run.workspace_id, run_id=run.id, osint_mode=run.osint_mode,
+                     analyzer=run.analyzer)
+    db.commit()
+    db.refresh(run)
+
+
+def _claim_next(db: Session, run_id: str) -> Assessment | None:
+    """Atomically claim one queued vendor of a run (QUEUED -> CLAIMED)."""
+    candidates = db.scalars(select(Assessment.id).where(Assessment.run_id == run_id, Assessment.status == "QUEUED")
+                            .order_by(Assessment.id)).all()
+    for cid in candidates:
+        won = db.execute(update(Assessment).where(Assessment.id == cid, Assessment.status == "QUEUED")
+                         .values(status="CLAIMED", started_at=datetime.now(timezone.utc),
+                                 attempts=Assessment.attempts + 1)).rowcount
+        db.commit()
+        if won:
+            return db.get(Assessment, cid)
+    return None
+
+
+def _assess_one(db: Session, run: AssessmentRun, a: Assessment, rc: _RunContext) -> None:
+    vendor = db.get(Vendor, a.vendor_id)
+    try:
+        VendorPipeline(db, run, a, vendor, rc.m, rc.provider, rc.fetcher, rc.llm).execute()
+        db.execute(update(AssessmentRun).where(AssessmentRun.id == run.id)
+                   .values(completed_vendors=AssessmentRun.completed_vendors + 1))
+        audit.record(db, "VENDOR_ASSESSED", workspace_id=run.workspace_id, run_id=run.id, assessment_id=a.id,
+                     vendor=vendor.vendor_ref, criticality=a.criticality_tier, ai_usage=a.ai_usage, risk=a.risk_class)
+    except Exception as exc:  # noqa: BLE001 - isolate vendor failures
+        db.rollback()
+        a = db.get(Assessment, a.id)
+        run = db.get(AssessmentRun, run.id)
+        a.status = "FAILED"
+        a.errors = list(a.errors or []) + [{"stage": a.stage, "error": f"{type(exc).__name__}: {exc}"[:500]}]
+        db.execute(update(AssessmentRun).where(AssessmentRun.id == run.id)
+                   .values(failed_vendors=AssessmentRun.failed_vendors + 1))
+        run.errors = list(run.errors or []) + [{"vendor": vendor.vendor_ref, "error": f"{type(exc).__name__}: {exc}"[:300]}]
+        log.error("vendor failed", extra={"vendor": vendor.vendor_ref, "error": traceback.format_exc()[-800:]})
+        audit.record(db, "VENDOR_FAILED", workspace_id=run.workspace_id, run_id=run.id, assessment_id=a.id,
+                     vendor=vendor.vendor_ref, error=str(exc)[:300])
+    db.commit()
+
+
+def _finalize_if_done(db: Session, run: AssessmentRun) -> bool:
+    """Close the run once no vendor is queued or in flight. Returns True when the run is closed."""
+    db.refresh(run)
+    if run.status in TERMINAL_RUN:
+        return True
+    statuses = list(db.scalars(select(Assessment.status).where(Assessment.run_id == run.id)))
+    if any(st in ACTIVE_ASSESSMENT for st in statuses):
+        return False
+    final = ("COMPLETED" if run.failed_vendors == 0 and "PARTIAL" not in statuses
+             else "PARTIAL" if run.completed_vendors else "FAILED")
+    won = db.execute(update(AssessmentRun).where(AssessmentRun.id == run.id, AssessmentRun.status.notin_(TERMINAL_RUN))
+                     .values(status=final, completed_at=datetime.now(timezone.utc))).rowcount
+    if won:
+        audit.record(db, "RUN_COMPLETED", workspace_id=run.workspace_id, run_id=run.id, status=final,
+                     completed=run.completed_vendors, failed=run.failed_vendors)
+    db.commit()
+    return True
+
+
+def _reset_partial(db: Session, a: Assessment) -> None:
+    """Remove the rows a crashed attempt left behind so a retry starts clean."""
+    for model in (AISignal, AIProvider, Recommendation, RiskFactor, SearchRun, AssessmentSource):
+        db.query(model).filter(model.assessment_id == a.id).delete(synchronize_session=False)
+    db.query(Evidence).filter(Evidence.assessment_id == a.id).delete(synchronize_session=False)
+    for field in ("stage", "criticality_score", "criticality_tier", "criticality_factors", "criticality_rationale",
+                  "depth_tier", "depth_plan", "ai_usage", "ai_confidence", "ai_types", "ai_usage_summary",
+                  "ai_usage_basis", "provider_status", "negative_evidence", "evidence_strength_level",
+                  "top_evidence_strength", "risk_score", "risk_class", "risk_rationale", "risk_inputs"):
+        setattr(a, field, None)
+    a.stage_log = []
+
+
+def requeue_stale(db: Session, older_than_minutes: int | None = None, max_attempts: int = 2) -> int:
+    """Vendors claimed by a function that timed out or crashed go back to the queue
+    (or fail after ``max_attempts``). Returns how many were touched."""
+    minutes = older_than_minutes if older_than_minutes is not None else get_settings().stale_claim_minutes
+    cutoff = datetime.now(timezone.utc) - timedelta(minutes=minutes)
+    touched = 0
+    for a in db.scalars(select(Assessment).where(Assessment.status.in_(("CLAIMED", "RUNNING")),
+                                                 Assessment.started_at < cutoff)):
+        run = db.get(AssessmentRun, a.run_id)
+        if (a.attempts or 0) >= max_attempts:
+            a.status = "FAILED"
+            a.errors = list(a.errors or []) + [{"stage": a.stage, "error": "Timed out twice; marked failed"}]
+            run.failed_vendors += 1
+            audit.record(db, "VENDOR_FAILED", workspace_id=run.workspace_id, run_id=run.id, assessment_id=a.id,
+                         error="timed out")
+        else:
+            _reset_partial(db, a)
+            a.status = "QUEUED"
+            a.errors = list(a.errors or []) + [{"stage": "retry", "error": "Previous attempt timed out; retried"}]
+        touched += 1
+    db.commit()
+    return touched
+
+
+def advance_run(run_id: str, *, max_vendors: int = 1, budget_seconds: float = 45.0,
+                provider: SearchProvider | None = None) -> str | None:
+    """Serverless step: assess up to ``max_vendors`` queued vendors of one run
+    within a time budget, then close the run if nothing is left. Safe to call
+    concurrently: each vendor is claimed atomically. Returns the run status."""
+    token = run_id_ctx.set(run_id)
+    db = SessionLocal()
+    try:
+        run = db.get(AssessmentRun, run_id)
+        if not run:
+            return None
+        if run.status in TERMINAL_RUN:
+            return run.status
+        _mark_started(db, run)
+        rc: _RunContext | None = None
+        deadline = time.monotonic() + budget_seconds
+        for _ in range(max_vendors):
+            if time.monotonic() > deadline:
+                break
+            a = _claim_next(db, run.id)
+            if not a:
+                break
+            rc = rc or _RunContext(db, run, provider)
+            _assess_one(db, run, a, rc)
+        _finalize_if_done(db, run)
+        return db.get(AssessmentRun, run_id).status
+    except Exception:  # noqa: BLE001
+        db.rollback()
+        log.exception("advance failed")
+        return None
+    finally:
+        db.close()
+        run_id_ctx.reset(token)
+
+
+def sweep(*, budget_seconds: float = 240.0, provider: SearchProvider | None = None) -> dict:
+    """Scheduled job: retry stale vendors and push every unfinished run forward."""
+    db = SessionLocal()
+    try:
+        requeued = requeue_stale(db)
+        run_ids = list(db.scalars(select(AssessmentRun.id).where(AssessmentRun.status.in_(("QUEUED", "RUNNING")))
+                                  .order_by(AssessmentRun.created_at)))
+    finally:
+        db.close()
+    deadline = time.monotonic() + budget_seconds
+    advanced = 0
+    for rid in run_ids:
+        while time.monotonic() < deadline:
+            left = deadline - time.monotonic()
+            status = advance_run(rid, max_vendors=1, budget_seconds=left, provider=provider)
+            advanced += 1
+            if status is None or status in TERMINAL_RUN:
+                break
+    return {"requeued": requeued, "runs": len(run_ids), "steps": advanced}
+
+
 def run_assessment(run_id: str, provider: SearchProvider | None = None) -> None:
-    """Entry point for the worker / background thread."""
+    """Run every vendor of a run to completion (worker / background thread / tests)."""
     token = run_id_ctx.set(run_id)
     db = SessionLocal()
     try:
@@ -443,41 +623,11 @@ def run_assessment(run_id: str, provider: SearchProvider | None = None) -> None:
         if not run:
             log.error("run not found")
             return
-        m = methodology_by_id(db, run.methodology_version_id)
-        provider = provider or get_provider()
-        fetcher = Fetcher() if run.osint_mode == "LIVE" else None
-        try:
-            llm = LLMAnalyzer()
-        except LLMUnavailable:
-            llm = None
-        run.status, run.started_at = "RUNNING", datetime.now(timezone.utc)
-        audit.record(db, "RUN_STARTED", run_id=run.id, osint_mode=run.osint_mode, analyzer=run.analyzer)
-        db.commit()
-        assessments = list(db.scalars(select(Assessment).where(Assessment.run_id == run.id)))
-        for a in assessments:
-            vendor = db.get(Vendor, a.vendor_id)
-            try:
-                VendorPipeline(db, run, a, vendor, m, provider, fetcher, llm).execute()
-                run.completed_vendors += 1
-                audit.record(db, "VENDOR_ASSESSED", run_id=run.id, assessment_id=a.id, vendor=vendor.vendor_ref,
-                             criticality=a.criticality_tier, ai_usage=a.ai_usage, risk=a.risk_class)
-            except Exception as exc:  # noqa: BLE001 - isolate vendor failures
-                db.rollback()
-                a = db.get(Assessment, a.id)
-                a.status = "FAILED"
-                a.errors = list(a.errors or []) + [{"stage": a.stage, "error": f"{type(exc).__name__}: {exc}"[:500]}]
-                run.failed_vendors += 1
-                run.errors = list(run.errors or []) + [{"vendor": vendor.vendor_ref, "error": f"{type(exc).__name__}: {exc}"[:300]}]
-                log.error("vendor failed", extra={"vendor": vendor.vendor_ref, "error": traceback.format_exc()[-800:]})
-                audit.record(db, "VENDOR_FAILED", run_id=run.id, assessment_id=a.id, vendor=vendor.vendor_ref,
-                             error=str(exc)[:300])
-            db.commit()
-        run.status = ("COMPLETED" if run.failed_vendors == 0 and not any(x.status == "PARTIAL" for x in assessments)
-                      else "PARTIAL" if run.completed_vendors else "FAILED")
-        run.completed_at = datetime.now(timezone.utc)
-        audit.record(db, "RUN_COMPLETED", run_id=run.id, status=run.status, completed=run.completed_vendors,
-                     failed=run.failed_vendors)
-        db.commit()
+        rc = _RunContext(db, run, provider)
+        _mark_started(db, run)
+        while (a := _claim_next(db, run.id)) is not None:
+            _assess_one(db, run, a, rc)
+        _finalize_if_done(db, run)
     except Exception:  # noqa: BLE001
         db.rollback()
         run = db.get(AssessmentRun, run_id)

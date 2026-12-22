@@ -1,0 +1,3 @@
+# Optional: headless-browser fallback for JavaScript-heavy pages in LIVE mode.
+# Not used on Vercel (no browser binaries there). After installing run: playwright install chromium
+playwright==1.63.0

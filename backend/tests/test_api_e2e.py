@@ -19,7 +19,10 @@ def client():
     import app.api.routes.core as core
     core.dispatch = lambda run_id: (orchestrator.run_assessment(run_id), "sync")[1]
     from app.main import app
-    with TestClient(app) as c:
+    with TestClient(app, headers={"X-Dev-User": "J. Analyst <analyst-e2e@example.com>"}) as c:
+        ws = c.post("/api/workspaces", json={"name": "Meridian Financial"})
+        assert ws.status_code == 200, ws.text
+        c.headers["X-Workspace-Id"] = ws.json()["id"]
         yield c
 
 
@@ -174,27 +177,18 @@ def test_methodology_versioning(client):
 
 
 def test_rbac_methodology_permissions(client):
-    """RBAC prevents analysts and reviewers from modifying methodology YAML."""
+    """Only workspace admins can change the methodology; roles come from membership, not headers."""
     m = client.get("/api/methodology").json()
     payload = {"yaml": m["active"]["yaml"], "note": "Unauthorized test"}
-
-    # ANALYST is rejected with 403 Forbidden
-    res_analyst = client.put("/api/methodology", headers={"X-User-Role": "ANALYST"}, json=payload)
-    assert res_analyst.status_code == 403
-    assert "not permitted" in res_analyst.json()["error"]
-
-    # REVIEWER is rejected with 403 Forbidden
-    res_reviewer = client.put("/api/methodology", headers={"X-User-Role": "REVIEWER"}, json=payload)
-    assert res_reviewer.status_code == 403
-
-    # METHODOLOGY_ADMIN is permitted
-    res_admin = client.put("/api/methodology", headers={"X-User-Role": "METHODOLOGY_ADMIN"}, json=payload)
-    assert res_admin.status_code == 200
-
-    # Default headerless (demo / single-analyst mode) is permitted
-    res_default = client.put("/api/methodology", json=payload)
-    assert res_default.status_code == 200
-
+    inv = client.post("/api/invites", json={"email": "rev@example.com", "role": "REVIEWER"}).json()
+    other = {"X-Dev-User": "Riley Reviewer <rev@example.com>"}
+    joined = client.post("/api/invites/accept", json={"token": inv["token"]}, headers=other)
+    assert joined.status_code == 200 and joined.json()["role"] == "REVIEWER"
+    hdr = {**other, "X-Workspace-Id": joined.json()["id"]}
+    # A forged role header changes nothing
+    res = client.put("/api/methodology", headers={**hdr, "X-User-Role": "METHODOLOGY_ADMIN"}, json=payload)
+    assert res.status_code == 403
+    assert client.put("/api/methodology", json=payload).status_code == 200          # the admin
 
 
 def test_one_failing_source_does_not_fail_vendor(db, sample_bytes, monkeypatch):
@@ -211,8 +205,12 @@ def test_one_failing_source_does_not_fail_vendor(db, sample_bytes, monkeypatch):
                 raise SearchError("simulated outage")
             return super().search(query, **kw)
 
-    imp, _ = create_import(db, "m.xlsx", sample_bytes)
-    run = start_run(db, imp.id, vendor_refs=["V-002", "V-005"])
+    from app.models import Workspace
+    ws = Workspace(name="Flaky", created_by="test")
+    db.add(ws)
+    db.commit()
+    imp, _ = create_import(db, ws.id, "m.xlsx", sample_bytes)
+    run = start_run(db, ws.id, imp.id, vendor_refs=["V-002", "V-005"])
     orchestrator.run_assessment(run.id, provider=Flaky(get_settings().demo_cache_path))
     db.expire_all()
     from app.models import AssessmentRun

@@ -10,10 +10,9 @@ from fastapi.responses import JSONResponse
 from starlette.exceptions import HTTPException as StarletteHTTPException
 
 from app.api.routes.core import router
+from app.api.routes.workspaces import router as workspace_router
 from app.core.config import get_settings
 from app.core.logging import configure_logging, get_logger
-from app.db.session import SessionLocal
-from app.services.methodology.loader import sync_file_version
 
 configure_logging()
 log = get_logger("mavira")
@@ -21,20 +20,23 @@ settings = get_settings()
 
 @asynccontextmanager
 async def lifespan(_: FastAPI):
-    from app.db.session import engine, Base
-    import app.models  # noqa: F401
-    Base.metadata.create_all(bind=engine)
-    with SessionLocal() as db:
-        sync_file_version(db)
-        db.commit()
+    # Production schema is managed by Alembic (or the SQL in supabase/migrations).
+    # AUTO_CREATE_SCHEMA is a convenience for throwaway SQLite databases.
+    if settings.auto_create_schema:
+        from app.db.session import engine, Base
+        import app.models  # noqa: F401
+        Base.metadata.create_all(bind=engine)
     log.info("MAVIRA started", extra={"status": settings.osint_mode})
     yield
 
 
-app = FastAPI(lifespan=lifespan, title="MAVIRA — Meridian AI Vendor Intelligence & Risk Assessment", version="1.0.0",
-              docs_url="/api/docs", openapi_url="/api/openapi.json")
+_public_docs = settings.environment.lower() != "production"
+app = FastAPI(lifespan=lifespan, title="MAVIRA — AI Vendor Intelligence & Risk Assessment", version="2.0.0",
+              docs_url="/api/docs" if _public_docs else None,
+              openapi_url="/api/openapi.json" if _public_docs else None, redoc_url=None)
 app.add_middleware(CORSMiddleware, allow_origins=[o.strip() for o in settings.cors_origins.split(",") if o.strip()],
-                   allow_methods=["GET", "POST", "PUT"], allow_headers=["Content-Type", "X-API-Key", "X-Analyst", "X-User-Role"])
+                   allow_methods=["GET", "POST", "PUT", "PATCH", "DELETE"],
+                   allow_headers=["Content-Type", "Authorization", "X-API-Key", "X-Workspace-Id"])
 
 
 @app.middleware("http")
@@ -66,3 +68,4 @@ async def unhandled(_: Request, exc: Exception):
 
 
 app.include_router(router)
+app.include_router(workspace_router)

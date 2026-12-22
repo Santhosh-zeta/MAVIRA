@@ -130,7 +130,12 @@ def _append(ws, row: list):
 
 def export_workbook(db: Session, imp: WorkbookImport, assessments: list[Assessment], methodology_cfg: dict) -> bytes:
     team = get_settings().assessor_team
-    wb = load_workbook(imp.stored_path)
+    if imp.file_bytes:
+        wb = load_workbook(io.BytesIO(imp.file_bytes))
+    elif imp.stored_path:                         # imports made before workbooks moved into the database
+        wb = load_workbook(imp.stored_path)
+    else:
+        raise ValueError("the original workbook for this import is not stored")
     ws = wb[imp.sheet_name]
     cmap = imp.column_map
     details = [assessment_detail(db, a) for a in assessments if a.status in ("COMPLETED", "PARTIAL")]
