@@ -1,0 +1,12 @@
+tests/
+scripts/
+alembic/
+alembic.ini
+.pytest_cache/
+__pycache__/
+*.pyc
+.venv/
+Dockerfile
+requirements-dev.txt
+requirements-browser.txt
+requirements-llm.txt

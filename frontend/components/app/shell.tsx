@@ -197,7 +197,7 @@ function ShellInner({ children }: { children: React.ReactNode }) {
 
   return (
     <div className="min-h-screen md:grid md:grid-cols-[248px_1fr]">
-      <aside className="sticky top-0 hidden h-screen md:block"><Sidebar /></aside>
+      <aside className="hidden bg-rail md:block"><div className="sticky top-0 h-screen"><Sidebar /></div></aside>
       {mobile && (
         <div className="fixed inset-0 z-50 md:hidden">
           <div className="absolute inset-0 bg-black/50" onClick={() => setMobile(false)} />

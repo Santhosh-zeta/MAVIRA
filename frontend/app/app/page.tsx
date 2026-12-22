@@ -8,7 +8,7 @@ import { ReviewBadge, RiskBadge, StatusBadge, TierBadge, UsageBadge } from "@/co
 import { useWorkspace } from "@/components/app/workspace";
 import { api, type Dashboard } from "@/lib/api";
 import { useApi } from "@/lib/hooks";
-import { can, timeAgo } from "@/lib/utils";
+import { can, timeAgo, titleCase } from "@/lib/utils";
 
 const RISK_ORDER = ["CRITICAL", "HIGH", "MEDIUM", "LOW", "NONE_IDENTIFIED"];
 const RISK_COLOR: Record<string, string> = {
@@ -129,7 +129,7 @@ export default function DashboardPage() {
             <div className="h-44 w-44 shrink-0">
               <ResponsiveContainer width="100%" height="100%">
                 <PieChart>
-                  <Pie data={usageData} dataKey="value" nameKey="name" innerRadius={52} outerRadius={78} paddingAngle={3} stroke="none">
+                  <Pie data={usageData} dataKey="value" nameKey="name" innerRadius={52} outerRadius={78} paddingAngle={3} stroke="none" isAnimationActive={false}>
                     {usageData.map((d) => <Cell key={d.key} fill={USAGE_COLOR[d.key] ?? "var(--sev-none)"} />)}
                   </Pie>
                   <Tooltip content={<ChartTip />} />
@@ -195,7 +195,7 @@ export default function DashboardPage() {
                       <td className="px-3"><TierBadge tier={e.criticality_tier ?? v.criticality_tier} /></td>
                       <td className="px-3"><UsageBadge usage={e.ai_usage ?? v.ai_usage} /></td>
                       <td className="px-3"><RiskBadge risk={e.risk_class ?? v.risk_class} /></td>
-                      <td className="px-3 text-ink-2">{v.evidence_strength_level ? <Badge>{v.evidence_strength_level.toLowerCase()}</Badge> : "—"}</td>
+                      <td className="px-3 text-ink-2">{v.evidence_strength_level ? <Badge>{titleCase(v.evidence_strength_level)}</Badge> : "—"}</td>
                       <td className="px-3"><ReviewBadge status={v.review_status} /></td>
                     </> : <td className="px-3" colSpan={5}><StatusBadge status={v.status} /></td>}
                     <td className="px-5 text-right">

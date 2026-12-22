@@ -150,10 +150,10 @@ export default function Landing() {
             </ol>
           </div>
           <div className="rounded-2xl border border-border bg-surface p-6 shadow-card">
-            <div className="flex items-center gap-2 text-[12px] font-medium text-ink-3"><Quote className="size-4 text-brand" /> Evidence excerpt · Investor filing · Direct source</div>
+            <div className="flex items-center gap-2 text-[12px] font-medium text-ink-3"><Quote className="size-4 text-brand" /> Example excerpt · Vendor product page · Direct source</div>
             <p className="source-fact mt-4">
-              “The factors that could cause actual results to differ materially include our ability to successfully
-              <mark>deploy and embed artificial intelligence solutions into its platforms and operations</mark>…”
+              “Our payments platform now uses <mark>machine learning models to flag unusual transactions before settlement</mark>,
+              and every alert is reviewed by a member of our fraud team.”
             </p>
             <div className="mt-5 grid grid-cols-3 gap-3 text-center">
               {[["Strength", "78 / 100"], ["Nature", "Service integrated"], ["Validated", "Exact match"]].map(([k, v]) => (

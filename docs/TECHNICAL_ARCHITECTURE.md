@@ -1,5 +1,7 @@
 # MAVIRA — Technical Architecture
 
+> **December 2026 update:** MAVIRA now runs as a multi-tenant SaaS on Vercel (Next.js + FastAPI services) with Supabase Auth and Postgres. The engines described here are unchanged; for hosting, sign-in, workspaces and serverless runs see the Architecture section of the README.
+
 ## 1. Shape
 
 Modular monolith plus background worker, run by Docker Compose. No microservices, message bus or cloud
