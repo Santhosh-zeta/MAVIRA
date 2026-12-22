@@ -267,14 +267,14 @@ Local Supabase confirms emails automatically. Emails it would send (magic links,
 
 ## Deploy to Vercel + Supabase
 
-1. **Create a Supabase project.** In *Authentication > URL Configuration*, set the Site URL to your Vercel domain and add `https://YOUR-DOMAIN/auth/callback` to the redirect URLs.
+1. **Create a Supabase project**, or reuse one you already have: every MAVIRA table lives in its own `mavira` schema, so it can share a database with other apps. In *Authentication > URL Configuration*, set the Site URL to your Vercel domain and add `https://YOUR-DOMAIN/auth/callback` to the redirect URLs.
 2. **Create the schema** once, either:
    - `supabase link --project-ref YOUR-REF && supabase db push` (applies `supabase/migrations`), or
    - paste `supabase/migrations/20261222000000_mavira_schema.sql` into the SQL editor, or
-   - `cd backend && DATABASE_URL=<session pooler or direct URL> alembic upgrade head`.
+   - `cd backend && DB_SCHEMA=mavira DATABASE_URL=<session pooler or direct URL> alembic upgrade head`.
 3. **Create a Vercel project** from this repository (root directory: the repo root, so `vercel.json` defines the `web` and `api` services). Vercel Services is in beta on all plans.
 4. **Set the environment variables** listed in [`.env.example`](.env.example) for Production (and Preview if you use it). The essentials:
-   `NEXT_PUBLIC_SUPABASE_URL`, `NEXT_PUBLIC_SUPABASE_PUBLISHABLE_KEY` (or `NEXT_PUBLIC_SUPABASE_ANON_KEY`), `SUPABASE_URL`, `DATABASE_URL` (transaction pooler, port 6543), `ENVIRONMENT=production`, `WORKER_MODE=serverless`, `DB_POOL=null`, `API_KEY` and `MAVIRA_API_KEY` (same random value), `CRON_SECRET` (random, 16+ characters).
+   `NEXT_PUBLIC_SUPABASE_URL`, `NEXT_PUBLIC_SUPABASE_PUBLISHABLE_KEY` (or `NEXT_PUBLIC_SUPABASE_ANON_KEY`), `SUPABASE_URL`, `DATABASE_URL` (transaction pooler, port 6543), `ENVIRONMENT=production`, `WORKER_MODE=serverless`, `DB_POOL=null`, `DB_SCHEMA=mavira`, `API_KEY` and `MAVIRA_API_KEY` (same random value), `CRON_SECRET` (random, 16+ characters).
    `BACKEND_URL` is set automatically by the service binding.
 5. **Deploy.** The schedule `mavira-sweep` in `vercel.json` starts in production automatically.
 
@@ -309,6 +309,7 @@ See [`.env.example`](.env.example) (Vercel), [`backend/.env.example`](backend/.e
 | `SUPABASE_JWT_SECRET` | — | Only for projects on the legacy shared secret, and for the local CLI stack |
 | `WORKER_MODE` | `inline` | `inline` thread, `rq` Redis worker, or `serverless` (Vercel) |
 | `DB_POOL` | `default` | `null` opens one connection per request (serverless) |
+| `DB_SCHEMA` | — | Postgres schema for MAVIRA's tables, e.g. `mavira`, so one database can serve several apps. Leave empty for the default schema |
 | `API_KEY` / `MAVIRA_API_KEY` | — | Shared secret between the web proxy and the API |
 | `CRON_SECRET` | — | Bearer secret for `/cron/sweep`; the sweep is disabled without it |
 | `STALE_CLAIM_MINUTES` | `15` | A vendor claimed longer than this is retried once, then marked failed |

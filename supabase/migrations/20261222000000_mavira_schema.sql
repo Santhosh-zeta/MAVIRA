@@ -1,13 +1,20 @@
 -- MAVIRA database schema (Alembic revisions 0001 + 0002), generated with:
---   cd backend && alembic upgrade head --sql
+--   cd backend && DB_SCHEMA=mavira alembic upgrade head --sql
+-- Every MAVIRA table lives in its own "mavira" schema, so this database can be
+-- shared with other apps without name clashes. Set DB_SCHEMA=mavira on the API.
 -- Apply with `supabase db push`, or paste into the Supabase SQL editor once.
 -- It records alembic_version, so later `alembic upgrade head` runs continue from here.
--- Every table has row level security on and no policies: only the MAVIRA API
--- (connecting as the database owner) can read or write them.
+-- Every table has row level security on and no policies, and the schema is not
+-- exposed through the Data API: only the MAVIRA API (connecting as the database
+-- owner) can read or write them.
 
 BEGIN;
 
-CREATE TABLE alembic_version (
+CREATE SCHEMA IF NOT EXISTS "mavira";
+
+SET search_path TO "mavira";
+
+CREATE TABLE mavira.alembic_version (
     version_num VARCHAR(32) NOT NULL, 
     CONSTRAINT alembic_version_pkc PRIMARY KEY (version_num)
 );
@@ -358,7 +365,7 @@ CREATE INDEX ix_ai_signals_assessment_id ON ai_signals (assessment_id);
 
 CREATE INDEX ix_ai_signals_evidence_id ON ai_signals (evidence_id);
 
-INSERT INTO alembic_version (version_num) VALUES ('0001') RETURNING alembic_version.version_num;
+INSERT INTO mavira.alembic_version (version_num) VALUES ('0001') RETURNING mavira.alembic_version.version_num;
 
 -- Running upgrade 0001 -> 0002
 
@@ -450,47 +457,49 @@ ALTER TABLE methodology_versions ADD CONSTRAINT uq_methodology_workspace_hash UN
 
 CREATE INDEX ix_audit_events_workspace_id ON audit_events (workspace_id);
 
-ALTER TABLE public."workspaces" ENABLE ROW LEVEL SECURITY;
+ALTER TABLE "workspaces" ENABLE ROW LEVEL SECURITY;
 
-ALTER TABLE public."workspace_members" ENABLE ROW LEVEL SECURITY;
+ALTER TABLE "workspace_members" ENABLE ROW LEVEL SECURITY;
 
-ALTER TABLE public."workspace_invites" ENABLE ROW LEVEL SECURITY;
+ALTER TABLE "workspace_invites" ENABLE ROW LEVEL SECURITY;
 
-ALTER TABLE public."methodology_versions" ENABLE ROW LEVEL SECURITY;
+ALTER TABLE "methodology_versions" ENABLE ROW LEVEL SECURITY;
 
-ALTER TABLE public."workbook_imports" ENABLE ROW LEVEL SECURITY;
+ALTER TABLE "workbook_imports" ENABLE ROW LEVEL SECURITY;
 
-ALTER TABLE public."vendors" ENABLE ROW LEVEL SECURITY;
+ALTER TABLE "vendors" ENABLE ROW LEVEL SECURITY;
 
-ALTER TABLE public."assessment_runs" ENABLE ROW LEVEL SECURITY;
+ALTER TABLE "assessment_runs" ENABLE ROW LEVEL SECURITY;
 
-ALTER TABLE public."assessments" ENABLE ROW LEVEL SECURITY;
+ALTER TABLE "assessments" ENABLE ROW LEVEL SECURITY;
 
-ALTER TABLE public."search_runs" ENABLE ROW LEVEL SECURITY;
+ALTER TABLE "search_runs" ENABLE ROW LEVEL SECURITY;
 
-ALTER TABLE public."sources" ENABLE ROW LEVEL SECURITY;
+ALTER TABLE "sources" ENABLE ROW LEVEL SECURITY;
 
-ALTER TABLE public."assessment_sources" ENABLE ROW LEVEL SECURITY;
+ALTER TABLE "assessment_sources" ENABLE ROW LEVEL SECURITY;
 
-ALTER TABLE public."source_chunks" ENABLE ROW LEVEL SECURITY;
+ALTER TABLE "source_chunks" ENABLE ROW LEVEL SECURITY;
 
-ALTER TABLE public."evidence" ENABLE ROW LEVEL SECURITY;
+ALTER TABLE "evidence" ENABLE ROW LEVEL SECURITY;
 
-ALTER TABLE public."ai_signals" ENABLE ROW LEVEL SECURITY;
+ALTER TABLE "ai_signals" ENABLE ROW LEVEL SECURITY;
 
-ALTER TABLE public."ai_providers" ENABLE ROW LEVEL SECURITY;
+ALTER TABLE "ai_providers" ENABLE ROW LEVEL SECURITY;
 
-ALTER TABLE public."risk_factors" ENABLE ROW LEVEL SECURITY;
+ALTER TABLE "risk_factors" ENABLE ROW LEVEL SECURITY;
 
-ALTER TABLE public."recommendations" ENABLE ROW LEVEL SECURITY;
+ALTER TABLE "recommendations" ENABLE ROW LEVEL SECURITY;
 
-ALTER TABLE public."analyst_reviews" ENABLE ROW LEVEL SECURITY;
+ALTER TABLE "analyst_reviews" ENABLE ROW LEVEL SECURITY;
 
-ALTER TABLE public."audit_events" ENABLE ROW LEVEL SECURITY;
+ALTER TABLE "audit_events" ENABLE ROW LEVEL SECURITY;
 
-ALTER TABLE public."alembic_version" ENABLE ROW LEVEL SECURITY;
+ALTER TABLE "alembic_version" ENABLE ROW LEVEL SECURITY;
 
-UPDATE alembic_version SET version_num='0002' WHERE alembic_version.version_num = '0001';
+UPDATE mavira.alembic_version SET version_num='0002' WHERE mavira.alembic_version.version_num = '0001';
 
 COMMIT;
 
+
+RESET search_path;

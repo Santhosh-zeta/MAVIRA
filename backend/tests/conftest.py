@@ -38,7 +38,8 @@ def _reset_schema() -> None:
         from alembic import command
         from alembic.config import Config
         with engine.begin() as conn:
-            conn.execute(text("DROP SCHEMA public CASCADE; CREATE SCHEMA public;"))
+            schema = os.environ.get("DB_SCHEMA") or "public"
+            conn.execute(text(f'DROP SCHEMA IF EXISTS "{schema}" CASCADE; CREATE SCHEMA "{schema}";'))
         cfg = Config(str(ROOT / "alembic.ini"))
         cfg.set_main_option("script_location", str(ROOT / "alembic"))
         command.upgrade(cfg, "head")

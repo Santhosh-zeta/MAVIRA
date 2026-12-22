@@ -29,6 +29,12 @@ else:
     if _settings.db_pool.lower() == "null":
         _kwargs["poolclass"] = NullPool
 engine = create_engine(_url, **_kwargs)
+# Keep every table in its own schema when DB_SCHEMA is set, so MAVIRA can share
+# a database with other apps. The translation is applied per statement, so it
+# also works through Supabase's transaction pooler (no session state needed).
+DB_SCHEMA = _settings.db_schema if not _url.startswith("sqlite") else None
+if DB_SCHEMA:
+    engine = engine.execution_options(schema_translate_map={None: DB_SCHEMA})
 SessionLocal = sessionmaker(bind=engine, autoflush=False, expire_on_commit=False)
 
 

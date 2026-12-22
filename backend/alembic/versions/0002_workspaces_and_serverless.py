@@ -104,14 +104,14 @@ def upgrade() -> None:
 
     if op.get_context().dialect.name == "postgresql":
         for table in ALL_TABLES:
-            op.execute(f'ALTER TABLE public."{table}" ENABLE ROW LEVEL SECURITY')
+            op.execute(f'ALTER TABLE "{table}" ENABLE ROW LEVEL SECURITY')
 
 
 def downgrade() -> None:
     conn = op.get_bind()
     if conn.dialect.name == "postgresql":
         for table in ALL_TABLES:
-            op.execute(f'ALTER TABLE IF EXISTS public."{table}" DISABLE ROW LEVEL SECURITY')
+            op.execute(f'ALTER TABLE IF EXISTS "{table}" DISABLE ROW LEVEL SECURITY')
     op.drop_index("ix_audit_events_workspace_id", table_name="audit_events")
     with op.batch_alter_table("methodology_versions") as b:
         b.drop_constraint("uq_methodology_workspace_hash", type_="unique")

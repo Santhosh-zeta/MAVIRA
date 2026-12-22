@@ -1,6 +1,7 @@
 """Runtime configuration. All secrets come from environment variables only."""
 from __future__ import annotations
 
+import re
 from functools import lru_cache
 from pathlib import Path
 
@@ -25,6 +26,9 @@ class Settings(BaseSettings):
     worker_mode: str = "inline"
     # null = open a fresh connection per request (serverless + Supabase pooler)
     db_pool: str = "default"               # default | null
+    # Postgres schema that holds MAVIRA's tables. Set it (e.g. "mavira") to
+    # share one Supabase database with other apps; empty = the default schema.
+    db_schema: str | None = None
     auto_create_schema: bool = False       # create tables at startup (SQLite dev only)
     stale_claim_minutes: int = 15          # a vendor claimed longer than this is retried
 
@@ -72,6 +76,9 @@ class Settings(BaseSettings):
     demo_cache_path: Path = APP_DIR / "demo_data" / "osint_cache.json"
 
 
+_SCHEMA_RE = re.compile(r"^[a-z_][a-z0-9_]{0,62}$")
+
+
 def normalise_database_url(url: str) -> str:
     """Accept the postgres:// and postgresql:// URLs Supabase hands out."""
     for prefix in ("postgres://", "postgresql://"):
@@ -88,4 +95,7 @@ def get_settings() -> Settings:
         raise RuntimeError("AUTH_MODE=dev is not allowed when ENVIRONMENT=production")
     if s.supabase_url:
         s.supabase_url = s.supabase_url.rstrip("/")
+    s.db_schema = (s.db_schema or "").strip() or None
+    if s.db_schema and not _SCHEMA_RE.match(s.db_schema):
+        raise RuntimeError("DB_SCHEMA must be a lowercase identifier like 'mavira'")
     return s
